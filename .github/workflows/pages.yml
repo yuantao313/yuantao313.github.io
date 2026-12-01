@@ -1,45 +1,43 @@
-name: Deploy Docusaurus to GitHub Pages
+name: Deploy Docusaurus to GitHub Pages (gh-pages, force, no history)
 
 on:
   push:
     branches: [main]
   workflow_dispatch:
 
+# 需要写权限，才能把构建产物强推到 gh-pages 分支
 permissions:
-  contents: read
-  pages: write
-  id-token: write
+  contents: write
 
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
-  build:
+  build-deploy:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
           node-version: 20
           cache: npm
+
       - name: Install dependencies
         run: npm ci
+
       - name: Build Docusaurus
         run: npm run build
-      - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+
+      # 把 build/ 强推到 gh-pages 分支：force_orphan=true 每次都生成
+      # 单一提交并强推，因此该分支不保留任何历史，仓库对象数不会增长。
+      - name: Deploy to gh-pages (force, single commit)
+        uses: peaceiris/actions-gh-pages@v4
         with:
-          path: build
-  deploy:
-    needs: build
-    runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - name: Deploy
-        id: deployment
-        uses: actions/deploy-pages@v4
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./build
+          publish_branch: gh-pages
+          force_orphan: true
