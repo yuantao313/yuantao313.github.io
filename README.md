@@ -7,22 +7,22 @@
 - Docusaurus 3.10（React 19）
 - `@docusaurus/theme-mermaid` —— Mermaid 图表
 - `remark-math` + `rehype-katex` —— 数学公式
-- 主题：Classic（文档 + 博客 + 页面）
+- 主题：Classic（文档 + 页面）
 
 ## 目录结构
 
 ```
 ./
 ├─ docs/
-│  └─ tla-dist-plugin.md      # tla_dist 插件化重构：需求设计
-├─ blog/                       # 博客
+│  ├─ index.md                # 文档首页
+│  ├─ tla-dist-plugin.md      # CATLASS Python 整合 catccos：需求设计
+│  └─ work/                   # 工作文档
 ├─ src/
-│  ├─ components/              # React 组件
-│  ├─ pages/index.js           # 首页
-│  └─ css/custom.css           # 自定义样式
-├─ static/css/katex.min.css    # KaTeX 本地样式（离线可用）
-├─ docusaurus.config.js        # 站点配置（mermaid / math / 中文）
-└─ sidebars.js                 # 侧边栏
+│  ├─ pages/index.js          # 首页
+│  └─ css/custom.css          # 自定义样式
+├─ static/css/katex.min.css   # KaTeX 本地样式（离线可用）
+├─ docusaurus.config.js       # 站点配置（mermaid / math / 中文）
+└─ sidebars.js                # 侧边栏
 ```
 
 ## 本地开发
@@ -52,7 +52,7 @@ npm run serve        # 本地预览构建结果
    ---
    ```
 
-2. 若要出现在侧边栏，在 `sidebars.js` 的 `showcaseSidebar` 数组里加入其文档 id。
+2. 若要出现在侧边栏，在 `sidebars.js` 的 `workSidebar` 数组里加入其文档 id。
 3. 保存后 `npm start` 即可热更新预览。
 
 ## 常用语法速查

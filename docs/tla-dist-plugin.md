@@ -95,45 +95,48 @@ catccos 以"fork 式融合"的方式复用上游：
 
 ## 目标架构
 
-构建阶段：
+**构建阶段**：上游产出聚合共享库与开发件，catccos 构建时通过 CMake config 找到并链接它，两者共享同一份 MLIR。
 
 ```mermaid
-flowchart TD
-  subgraph U["ascend-catlass 构建"]
-    U1["TLA passes + MLIR 静态库"]
-    U2["聚合共享库<br/>libCatlassAggregateCAPI.so"]
-    U3["安装内部头 + tblgen 生成头"]
-    U4["生成 CatlassTlaDslConfig.cmake"]
-    U1 --> U2
-    U2 --> U4
+flowchart TB
+  subgraph U["ascend-catlass（上游）"]
+    U1["TLA passes + MLIR 静态库"] --> U2["聚合共享库<br/>libCatlassAggregateCAPI.so"]
+    U2 --> U3["安装内部头 + tblgen 生成头"]
+    U2 --> U4["生成 CatlassTlaDslConfig.cmake"]
     U3 --> U4
   end
-  subgraph D["ascend-catccos 构建"]
-    D1["dist pass 源码"]
-    D2["find_package(CatlassTlaDsl)"]
-    D3["tla_dist_passes.so"]
-    D1 --> D3
-    D2 --> D3
+  subgraph D["ascend-catccos（插件）"]
+    D1["dist pass 源码"] --> D3["tla_dist_passes.so"]
+    D2["find_package(CatlassTlaDsl)"] --> D3
   end
-  U2 -->|"DT_NEEDED"| D3
-  U4 -.->|"TLA::Compiler"| D2
+  U2 -->|"DT_NEEDED：共享同一份 MLIR"| D3
+  U4 -.->|"导出 TLA::Compiler 与头文件目录"| D2
 ```
 
-算子编译阶段（带 dist 插件）：
+**算子编译阶段**：`tla.compile` 是唯一入口，按 kernel 中的 op 分两条路线——纯 `tla` 算子走上游默认管线，含 `tla_dist` 通信算子时走插件管线。两条路线在设备模板处汇合，共用同一套 JIT 编译与缓存。
 
 ```mermaid
-flowchart TD
-  A["import catccos.tla_dist"] --> B["注册插件：方言 / stage 序列 / bitcode 源码"]
-  C["tla.compile(kernel, *args)"] --> D["lowering：识别 IR 中的 op"]
-  B --> D
-  D -->|"含插件方言 op"| E["插件 stage 序列"]
-  D -->|"无插件方言 op"| F["上游默认序列"]
-  E --> G["生成 TLAIR"]
-  F --> G
-  G --> H["选择设备模板：上游模板 + 插件贡献的 bitcode 源码"]
-  H --> I["JIT 编译并缓存"]
-  I --> J["compiled(*args, block_num=N) 启动"]
+flowchart TB
+  IMP["import catccos.tla_dist<br/>注册插件：方言 / stage 序列 / bitcode 源码"] --> S
+  K["tla.compile(kernel, *args)"] --> S["lowering：扫描 IR 中的 op"]
+  S --> Q{"含已注册插件的方言 op？"}
+
+  Q -->|"否（纯 tla）"| A1
+  Q -->|"是（tla_dist）"| B1
+
+  subgraph RA["tla 路线"]
+    A1["上游默认 stage 序列"] --> A2["上游设备模板"] --> A3["JIT 编译并缓存"]
+  end
+
+  subgraph RB["tla_dist 路线"]
+    B1["插件 stage 序列<br/>（含插件独有的 stage）"] --> B2["上游设备模板<br/>+ 插件贡献的 bitcode 源码"] --> B3["JIT 编译并缓存"]
+  end
+
+  A3 --> L["compiled(*args, block_num=N) 启动"]
+  B3 --> L
 ```
+
+两条路线的差别只在 lowering 与设备模板：纯 `tla` 用上游默认序列与上游模板，`tla_dist` 用插件序列并在模板中并入 shmem 设备代码。之后的 JIT 编译、缓存与启动完全共用。
 
 ## 端到端用户体验
 
