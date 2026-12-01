@@ -3,58 +3,86 @@ sidebar_position: 1
 title: CATLASS Python 整合 catccos
 ---
 
-> 本文是跨仓设计方案：把 catccos 的通信扩展 `tla_dist` 从"fork 式融合"改成可插拔插件，并作为独立的 `ascend-catccos` 包发布。
+> 本文从 catccos 当前依赖 CATLASS Python 的哪些能力出发，说明要把两者解耦成"上游 + 插件"需要做什么。
 
 ## 背景
 
 涉及两个仓库：
 
-- 上游 **catlass**（`gitcode.com/cann/catlass`），在 catccos 中以子模块 `3rdparty/catlass` 引入；Python 前端位于 `python/tla_dsl`，正式名称 **CATLASS Python**，发布包名 `ascend-catlass`。它提供 TLA 算子前端、MLIR 编译管线、运行时 JIT 与发布打包。
-- 下游 **catccos**（`atomgit.com/cann/catccos`），通信扩展位于 `python/tla_dist_dsl`，对外入口 `catccos.tla_dist`。它提供 `tla_dist` MLIR 方言、通信 lowering、SHMEM 设备 bitcode，以及编译器/启动适配与 SHMEM 主机侧生命周期管理。
+- 上游 **catlass**（`gitcode.com/cann/catlass`），在 catccos 中以子模块 `3rdparty/catlass` 引入；Python 前端位于 `python/tla_dsl`，正式名称 **CATLASS Python**，发布包名 `ascend-catlass`。它提供算子前端、MLIR 编译管线、运行时 JIT 与发布打包。
+- 下游 **catccos**（`atomgit.com/cann/catccos`），通信扩展位于 `python/tla_dist_dsl`，对外入口 `catccos.tla_dist`。它提供 `tla_dist` MLIR 方言、通信 lowering、SHMEM 设备代码与 SHMEM 主机运行时。
 
-`python/tla_dist_dsl` 目前以"fork 式融合"的方式复用上游 CATLASS Python：
+## 现状：为什么耦合
 
-- 构建期用 `add_subdirectory` 把上游整个 MLIR 工程编进 catccos 自己的 CMake 工程，等于重编了一份 MLIR/LLVM。
-- 运行期用 monkey-patch 替换上游 `catlass.execution` 的 5 个私有函数。
+catccos 以"fork 式融合"的方式复用上游 CATLASS Python：
+
+- 构建期把上游整个 MLIR 工程编进 catccos 自己的 CMake 工程，等于重编了一份 MLIR/LLVM。
+- 运行期用 monkey-patch 替换上游编译器的私有函数。
 - 编译期靠子进程交换 MLIR 文本，规避双 MLIR 镜像冲突。
-- import 期用 `_PinnedCatlassFinder` 劫持 `catlass` 解析到源码树。
-- 设备 bitcode 在 CMake 期编译并链接，与上游运行时 JIT 模式不一致。
+- import 期劫持 `catlass` 的模块解析。
+- 设备 bitcode 在 CMake 期预链进上游模板。
 
-这些做法依赖上游私有实现细节或直接复制其代码，因此上游任何重构都会静默失效，产物也无法作为独立包分发。
+这些做法依赖上游私有实现细节或直接复制其代码，上游任何重构都会静默失效，产物也无法作为独立包分发。
 
-## 目标
+## catccos 做了什么
 
-- 把 `tla_dist` 改造成契约式插件，构建独立 wheel 包 `ascend-catccos`。
-- 唯一 import 入口为 `catccos.tla_dist`。
-- 上游接受"最小放开"改造：安装内部头、导出共享库、开放管线扩展点、提供稳定 ABI 版本。
-- 编译 Pass 改成动态库形式，dist 通过共享库直接调用上游非 dist 的 pass function。
-- 设备 bitcode 迁移到上游的 JIT 模式。
-- 两个项目绿色协同：上游独立演进，dist 作为插件跟随。
+把 catccos 的能力逐项列出，每一项都对应一处与上游的耦合：
 
-## 已确认的技术选型
+- **通信算子前端**：`shmem_ptr` / `remote_copy` / `quiet` / `barrier_all`。建在上游 `core_api` / `runtime` 的私有 helper 上；`CopyParams` 继承上游 `CopyParams`；`catccos.tla_dist` 整体重导出 `catlass.tla` 的算子前端。
+- **通信 lowering**：4 个 dist pass，负责通信自动同步校验、SHMEM 指针转换、通信 flag 预留与通信操作降级。
+- **复用上游编译管线**：复制上游管线主体并在其中重排一个 pass，调用上游约 20 个 pass 工厂，include 上游内部头。
+- **设备 bitcode**：`shmem.cpp` 在 CMake 期用 ccec 编译，再 `llvm-link` 预链进上游模板。
+- **运行时 metadata**：自带一份 kernel ABI 与 runtime metadata 的生成实现。
+- **构建**：用 `add_subdirectory` 复用上游 MLIR 工程。
+- **打包与入口**：独立 wheel，import 期劫持 `catlass` 解析到源码树。
 
-- **Pass 动态库边界**：上游导出 pass provider 共享库，dist 动态链接它。
-- **bitcode**：全 JIT。dist 的 `shmem.cpp` 也作为 stub 进 wheel，运行时用用户 ccec 编译并缓存。
-- **上游改造范围**：安装内部头、导出共享库、开放 pipeline 命名 stage 列表、提供稳定 ABI 版本。
-- **dist 入口**：仅 `catccos.tla_dist`。
+## 解耦方案
 
-## 核心技术约束
+一条贯穿全部方案的约束：**进程内只能有一份 MLIR 运行时**（MLIR 的类型注册与 pass 注册依赖进程全局态）。上游的 Python bridge 已经通过 `DT_NEEDED` 加载一份聚合共享库，其中已包含 TLA 的 pass 与 MLIR。因此解耦的落点是**复用这份已有的聚合共享库**，而非新建镜像。下面逐项说明。
 
-- **MLIR 单镜像**：MLIR 的 `TypeID` / `PassRegistry` / `DialectRegistry` 基于进程全局态或 C++ RTTI，dist 的 pass 与上游 pass 必须共享同一份 MLIR 运行时。上游 bridge 已通过 `DT_NEEDED` 共享一份镜像——`CatlassAggregateCAPI` 聚合 `.so` 里已 whole-archive 了 `TlaPasses` / `TlaCompilePipeline`。因此方案是：把这份已有聚合 `.so` 提升为对外 provider，让 `TlaCompile` 与 dist 也动态链它，进程内只有一份镜像。
-- **dist pass 使用上游 C++ 内部 API**：dist 的 pass 直接依赖一批上游 C++ 内部符号（`::tla::TensorDescriptor`、`descriptorFromTensorDescOp`、`getOrCreateRuntimeCall`、`getTlaIndexTreeLeaves`、`castMemrefToType`、`getDynamicStridedMemrefType`、`getOrMaterializeDescriptorBaseMemref`、`LayoutTag`，以及 `hacc::*` / `hivm::*` / `memref::*` 等）和内部头。C 边界传不了 `TensorDescriptor` 这类 C++ 类型，所以共享库直接导出这些 C++ 符号，上游安装这些内部头。
-- **`PassesInternal.h` 是 `lib/` 私有头**：dist 的管线还 include 了上游 `lib/Passes/PassesInternal.h`（非 `include/` 树），该头声明了 5 个未出现在 `include/Passes.h` 的工厂：`createTlaVectorRegionSimdPass` / `createTlaVectorRegionSimtPass` / `createTlaUnalignUregPass` / `createTlaLowerMutexToStdPass` / `createTlaLowerAVEToRegbaseIntrinsPass`。"最小放开"把这 5 个工厂正式并入 `include/Passes.h`，并安装 `PassesInternal.h`。
-- **上游 install 现状缺口**：上游只安装 bc stubs、catlass 头与 `_tla_type_bridge_native*.so`，尚未安装 MLIR C++ 内部头与编译器共享库。
-- **上游 bitcode 已是 JIT**：bc stubs 进 wheel，`import catlass` 时 `bc_compile.py` 的 `autobuild_on_import()` 用用户 ccec 编译并缓存；模板名固定为 `meta_op.{core}{suffix}.{arch}.bc`。
-- **包名需统一**：dist 当前声明的上游依赖名与上游实际发布名（`ascend-catlass`）不一致，重构时统一到实际发布名。
+### 1. 通信算子前端：注册式扩展点
+
+- **要解耦的**：dist 对上游 `core_api` / `runtime` 私有 helper 的依赖，以及 import 期对上游函数的替换。
+- **怎么做**：上游提供注册式的扩展点。dist 在 import 时注册自己的通信算子与编译钩子，上游在对应调用点"先问插件、无插件走默认"。注册一次、无窗口期，不再需要"进入 / 退出"式的成对替换。
+
+### 2. 通信 lowering：动态链接上游编译库
+
+- **要解耦的**：dist 的 pass 直接编进上游工程、直接引用上游源码树。
+- **怎么做**：上游把已有的聚合共享库提升为对外编译库——安装内部头、用 version script 限定导出面、生成 CMake config。dist 的 pass 编译成独立共享库，通过 `find_package` 找到并动态链接上游编译库，不再 `add_subdirectory`。两者共享同一份 MLIR 镜像。
+
+### 3. 复用上游管线：命名 stage 列表
+
+- **要解耦的**：dist 复制上游管线主体，且必须重排其中一个 pass——通信 flag 的预留声明是"无结果使用"的死 op，会被后续 pass 的死代码消除清掉，因此 flag 预留必须与 flag 降级一起前移。
+- **怎么做**：上游把管线拆成**命名 stage 列表**：上游拥有 stage 集合与默认顺序，dist 用同一批 stage 重新编排，并为 dist 独有的 stage 注册自己的实现。上游默认顺序逐字节不变。
+
+### 4. 编译路径：子进程 → 进程内
+
+- **要解耦的**：monkey-patch 替换上游 lowering 函数、靠子进程交换 MLIR 文本。
+- **怎么做**：单镜像后，上游的进程内 bridge 可直接跑 dist 注册的 stage。dist 不再替换 lowering 函数，子进程编译器降级为调试与回退路径。原先为子进程边界而存在的三个 patch（lowering 替换、bridge 路径重定向、HIVMC 输入 stamp）随之消失。
+
+### 5. 设备 bitcode：贡献 stub，而非预链模板
+
+- **要解耦的**：dist 在 CMake 期编译并预链模板，导致上游的缓存键认不出这批产物。
+- **怎么做**：上游已有"声明内联设备源码、把编译产物 append 进链接列表、并把源码身份纳入缓存键"的机制。把它从"用户声明"泛化到"插件贡献"：dist 按 core-type 贡献 shmem stub，由上游在 JIT 时编译并链接，缓存身份由源码内容决定。dist 不再自带模板解析与缓存逻辑，模板保持纯净。
+
+### 6. 运行时 metadata：复用上游实现
+
+- **要解耦的**：dist 自带一份 kernel ABI / runtime metadata 生成实现。
+- **怎么做**：dist 删除副本，复用上游同镜像内的实现。Python 侧的数据模型保持不变。
+
+### 7. 打包与入口：独立可分发的包
+
+- **要解耦的**：import 期劫持 `catlass` 解析、依赖源码树布局。
+- **怎么做**：唯一 import 入口为 `catccos.tla_dist`；删除模块解析劫持；统一上游依赖包名；声明依赖上游 wheel，不重复打包上游产物。
 
 ## 目标架构
 
 ```mermaid
 flowchart TD
   subgraph Upstream["ascend-catlass（上游）"]
-    AGG["libCatlassAggregateCAPI.so<br/>TLA passes + MLIR（单镜像 provider）"]
-    HDR["catlass/include/**（内部头 + tblgen 生成头）"]
-    BRIDGE["_tla_type_bridge_native.so"]
+    AGG["聚合共享库<br/>TLA passes + MLIR（单镜像 provider）"]
+    HDR["catlass/include/**（内部头 + 生成头）"]
+    BRIDGE["Python bridge"]
     TLC["TlaCompile"]
   end
   subgraph Dist["ascend-catccos（插件）"]
@@ -69,214 +97,7 @@ flowchart TD
   HDR -.->|编译期 include| PASSES
 ```
 
-## 一、上游改造清单（最小放开）
-
-### 1.1 复用已有的聚合共享镜像
-
-TLA 不拥有 MLIR。上游已有 `libCatlassAggregateCAPI.so`，它 `--whole-archive` 了 `TlaPasses` 与 `TlaCompilePipeline`，本身就是"TLA 连同其所需 MLIR 的共享镜像"，而且已经在 wheel 内（`_tla_type_bridge_native` 通过 `DT_NEEDED` 加载它，install 到 `catlass/_mlir/_mlir_libs/`）。因此：
-
-- 只把已有聚合 `.so` 提升为对外 provider，使 `TlaCompile` 与 dist 都动态链它，进程内只有一份镜像。
-- 导出面为 TLA 及其拉进来的 MLIR 子集：dist 的 pass 源码直接构造 `mlir::Type`、用 `PatternRewriter`、调 `memref::*`，故 MLIR C++ 符号也需可见。
-- 具体动作（全在上游）：确认 `.dynsym` 含所需符号（Release 的 `-s` 不得剥掉）；用 version script 限定导出面；`SOVERSION` 由上游版本派生，RPATH 为 `$ORIGIN`；install 到 `catlass/lib/` 并生成 `CatlassTlaDslConfig.cmake`（namespace `Tla::`）；改造 `TlaCompile` 动态链它。
-- 第一步验证命令：`nm -D --defined-only <so> | grep -E 'createTlaLowerFuncPass|_ZN4mlir'` 必须命中。
-
-### 1.2 安装内部头 + 生成头
-
-安装到 `catlass/include/`：
-
-- `include/**`（`Passes.h`、`Passes/*.h`、`Dialect/Tla/IR/*.h`、`Tools/CompilePipeline.h` 等）。
-- `lib/Passes/PassesInternal.h`（dist 已 include 的私有头）。
-- 补齐 `include/Passes.h`：把 `PassesInternal.h` 中 dist 需要的 5 个工厂正式声明进去。
-- tblgen 生成头：`tblgen/tla/*.h.inc` → `catlass/include/tblgen/tla/`（内部头依赖它们）。
-- 用独立 install component（如 `catlass_dev_headers`）承载，避免污染运行期 wheel。
-
-### 1.3 Pipeline 复用：命名 stage 列表
-
-dist 的管线在复用上游 pass 的同时重排了一个上游 pass：上游把 `createTlaLowerFlagBarrierToHivmPass` 放在 `lower-block-idx` 之后，dist 把它提前到 `PrepareCommFlags` 之后、`lower-scalar-access` 之前（原因见 2.6）。因此上游开放的是命名 stage 列表：上游拥有 stage 集合与默认顺序，dist 用同一批 stage 重新编排。
-
-```cpp
-namespace tla {
-
-// 命名 stage：上游默认顺序的构建块，dist 可复用/重排
-enum class TlaPipelineStage {
-  ValidateComm,     // dist 专用
-  LowerFunc, InsertAutoMutex, LowerExternCall,
-  LowerShmemPtr,    // dist 专用
-  LowerPtr, SplitMixedFunc, UnalignUreg, LowerTensorDesc,
-  PrepareCommFlags, // dist 专用
-  FlagBarrierToHivm,
-  LowerComm,        // dist 专用
-  LowerScalarAccess, VectorRegionSimt, VectorRegionSimd, CubeRegion,
-  FinalizeMemref, LowerDebugPrint, LowerScalarOps, LowerBlockIdx,
-  MutexToStd, PrologueEpilogue, LowerProfiling, CSE,
-  CombineAVE, HIVMDecompose, HIVMToStandard, HIVMAVEToStandard, ExpandStridedMetadata,
-  AVEToRegbaseIntrins, ConvertSCFToCF,
-};
-
-// 把一个 stage 的 pass（含 nest/options）追加到 pm；dist 复用上游实现
-void addTlaPipelineStage(mlir::OpPassManager& pm, TlaPipelineStage stage);
-
-// dist 为"plugin-only stage"注册其 pass 体（上游对这些 stage 无实现）
-using TlaStageHandler = std::function<void(mlir::OpPassManager&)>;
-void registerTlaPipelineStageHandler(TlaPipelineStage stage, TlaStageHandler handler);
-void clearTlaPipelineStageHandlers();
-
-// dist 注册有序 stage 序列以整体替换默认管线（空则用默认）
-void registerTlaPipelineOverride(std::vector<TlaPipelineStage> stages);
-void clearTlaPipelineOverride();
-
-} // namespace tla
-```
-
-- `buildTlaPipeline` 默认按现有顺序遍历 `defaultTlaPipelineStages()`（不含 dist-only stage），默认行为与今天逐字节一致。
-- `addTlaPipelineStage` 对 dist-only stage 分派到已注册的 `TlaStageHandler`。
-- dist 启动时做两件事：为 dist-only stage 注册 handler 提供自身 pass 体；`registerTlaPipelineOverride({...完整序列...})`。随后 `buildTlaDistPipeline` = 注册 → 交给上游 `buildTlaPipeline`，不再复制上游主体。
-- 上游新增 stage 后，dist 的序列同步补齐对应枚举项；CI 在每次 bump 上游 commit 后重跑 dist 构建与用例，捕获 stage 漂移。
-
-**dist 的目标 stage 序列**：
-
-`ValidateComm, LowerFunc, InsertAutoMutex, LowerExternCall, LowerShmemPtr, LowerPtr, SplitMixedFunc, UnalignUreg, LowerTensorDesc, PrepareCommFlags, FlagBarrierToHivm, LowerComm, LowerScalarAccess, VectorRegionSimt, VectorRegionSimd, CubeRegion, FinalizeMemref, LowerDebugPrint, LowerScalarOps, LowerBlockIdx, MutexToStd, PrologueEpilogue, LowerProfiling, CSE, CombineAVE, HIVMDecompose, HIVMToStandard, HIVMAVEToStandard, ExpandStridedMetadata, AVEToRegbaseIntrins, ConvertSCFToCF`
-
-### 1.4 ABI 版本校验
-
-dist 在 C++ 层直接调用上游 `::tla::createTlaXxxPass()`、`tla::tools::buildTlaCompilePassManagers` 等符号。为让跨版本错链可被发现，上游新增一个极小的版本符号：
-
-```c
-#define CATLASS_TLA_COMPILER_ABI_VERSION 1u
-// 返回 provider 的 ABI 版本；dist 加载后比对，不符即报错退出。
-extern "C" unsigned catlass_tla_compiler_abi_version(void);
-```
-
-- 上游变更导出面或内部头时递增该版本号；dist 启动时读取该符号并与自身编译期常量比对，不符立即报错。
-- 导出面用 version script（`TlaProvider.map`）限定：`catlass_tla_compiler_abi_version`、`_ZN3tla*`、`_ZN5mlir*`、`_ZN4hivm*`、`_ZN8hivmave*`、`_ZN4hacc*`，`local: *` 兜底。通配项按上游固定的 MLIR 版本测试，避免过度导出。
-
-### 1.5 bitcode provider 钩子
-
-在 `bc_compile.py` 增加插件注册表：
-
-```python
-_BC_PROVIDERS: list[BCProvider] = []   # BCProvider: extra_stubs()->list[Path],
-                                        #             link_into(kind, base_bc)->Path|None,
-                                        #             cache_identity()->str
-
-def register_bc_provider(provider: BCProvider) -> None: ...
-```
-
-- `get_bc_paths()` 与 `_resolve_hivm_template_bitcode` 的最终返回先让各 provider 对 base 模板做 `link_into`（dist 用 `llvm-link base shmem.aiv.c310.bc`），无 provider 时行为不变。
-- `compute_cache_key()` 纳入 `provider.cache_identity()`，使 dist stub 变更即失效缓存。
-
-### 1.6 Python 扩展点
-
-新增上游模块 `catlass/plugins.py`：
-
-```python
-@dataclass(frozen=True)
-class TlaCompilerPlugin:                     # 全部字段可选，None 表示沿用上游默认
-    name: str
-    lower: Callable[..., Any] | None = None                    # 对应 _run_tla_lowering_to_mlir
-    bridge_extension: Callable[[], Path | None] | None = None  # 对应 resolve_bridge_extension_path
-    resolve_bitcode: Callable[..., str] | None = None          # 对应 _resolve_hivm_template_bitcode
-    stamp_hivmc_input: Callable[..., tuple[Path, str | None]] | None = None  # 对应 _create_stamped_hivmc_input
-    cache_key_extra: Callable[[dict], None] | None = None      # 对应 _cache_key
-
-def register_tla_compiler_plugin(plugin: TlaCompilerPlugin) -> None: ...
-def active_tla_compiler_plugin() -> TlaCompilerPlugin | None: ...
-```
-
-- `execution.py` 的 5 个调用点改为"先问 active plugin，返回 `None` 则走默认"。
-- `catlass.tla.PASSES`（现返回 `()`）改为返回 active plugin 注册的 pass 名。
-- dist 改为在 `catccos/__init__` import 时 `register_tla_compiler_plugin(_CatccosPlugin())`。
-
-### 1.7 对上游的改动面
-
-新增文件：
-
-- `catlass/plugins.py`：Python 插件注册表。
-- `include/Tools/TlaPipelineExtension.h`：命名 stage 列表与 dist-only stage handler。
-- `include/catlass-c/TlaCompiler.h`：`catlass_tla_compiler_abi_version`。
-- `CatlassTlaDslConfig.cmake.in`、`TlaProvider.map`：导出目标与导出面限定。
-
-改动既有文件：
-
-- `include/Passes.h`：追加 5 个已有工厂的声明（原本只存在于 `lib/Passes/PassesInternal.h`）。
-- `lib/Passes/PassRegistry.cpp`：`buildTlaPipeline` 主体改为遍历 `defaultTlaPipelineStages()`，默认序列与原硬编码顺序逐条一致。
-- `csrc/mlir/CMakeLists.txt`：新增 install 规则；`TlaCompile` 改为动态链已有聚合 `.so`。
-- `catlass/execution.py`：5 个调用点改为先问 plugin，未注册插件时走原有实现。
-- `catlass/bc_compile.py`：返回前过一遍 provider 链，无 provider 时返回原值。
-
-改动集中在扩展点与 install 规则，全部复用已有目标：provider 就是已有的 `libCatlassAggregateCAPI.so`，MLIR Python CAPI 生成逻辑与 AscendNPU-IR 均按原样使用。
-
-## 二、dist 改造清单
-
-### 2.1 构建：`add_subdirectory` → `find_package`
-
-- 删除 `add_subdirectory(upstream)`。
-- 上游新增 `CatlassTlaDslConfig.cmake`（install 时生成），导出导入目标 `Tla::Compiler`（即 1.1 的聚合 `.so`）与 `TLA_COMPILER_INCLUDE_DIRS`。
-- dist 顶层：`find_package(CatlassTlaDsl CONFIG REQUIRED)`，用 `Tla::Compiler` 替换所有 `TlaPasses` / `TlaCompilePipeline` 引用。
-- 删除对 AscendNPU-IR / upstream tblgen 的重复解析，改由 config 提供 `MLIR_DIR` / `LLVM_DIR`。
-
-### 2.2 dist pass 库
-
-- `TlaDistPasses` 由 STATIC 改 SHARED（`OUTPUT_NAME tla_dist_passes`，RPATH `$ORIGIN`），链接 `Tla::Compiler`；include 目录指向 `TLA_COMPILER_INCLUDE_DIRS`。
-- `buildTlaDistPipeline` 改为构造有序 stage 序列 → `registerTlaPipelineOverride(...)` → 交给上游 `buildTlaPipeline`。
-- dist pass 库不含任何静态 MLIR，全部符号来自 provider，保证单镜像。
-
-### 2.3 编译路径：子进程 → 进程内
-
-- 主路径改为进程内调用 provider：单镜像后，上游 `lower_to_mlir` capsule bridge 可直接跑 dist 注入的 stage。
-- `lower_tlair_to_mlir_cli` 降级为回退路径，保留 CLI 与 `TLA_DIST_DSL_COMPILE` 环境变量。
-- `TlaDistCompile` 可执行文件保留，供 lit/调试/回退使用。
-- 实现机制：dist 的 4 个 pass 编入 `tla_dist_passes.so`，经 `register_tla_compiler_plugin` 与 `registerTlaPipelineOverride` 让上游 `lower_to_mlir` 在同一进程、同一镜像内跑 dist 管线。
-
-### 2.4 Python：patch → 注册扩展
-
-`compiler.py` 的 `_catccos_execution_hooks()` 删除；改为模块 import 时 `register_tla_compiler_plugin(_CatccosPlugin())`，方法体即原 5 个闭包。`CompileCallable` 保留，不再包 `with _catccos_execution_hooks()`。
-
-### 2.5 dist 侧删除清单
-
-改造后以下 catccos 代码不再保留，改为复用上游同镜像实现：
-
-- `compiler.py` 的 `_catccos_execution_hooks()` 及其 5 个闭包：迁移为 plugin 实现，子进程边界随之消失。
-- `catccos/__init__.py` 的 `_PinnedCatlassFinder` 与 `_bootstrap_source_tree()`：安装态 `catlass` 来自上游 wheel。
-- `TlaDistCompilePipeline.cpp` 中复制自上游的 25 行管线主体。
-- `compiler_bridge.py` 的 `build_kernel_abi` 与 `main.cpp` 的 `collectRuntimeMetadata`：运行时 metadata 统一由上游 `TypeBridge.cpp` 产出，`KernelRuntimeMetadata` 仍为 Python 侧数据模型。
-- `compiler.py` 的 `_find_base_template` / `_resolve_base_bitcode` / `_bitcode_fingerprint`：迁入 `bc_compile.py`，走 provider 与上游 `get_bc_paths`；`TLA_DIST_DSL_BASE_BITCODE` 保留为显式覆盖入口。
-- CMake 期 bitcode 规则与 `build_base_bitcode.py` 调用。
-
-### 2.6 重排 `FlagBarrierToHivm` 的目的
-
-dist 的通信 lowering 需要在设备 flag 分配前预留指定的 `event_id`：`PrepareCommFlags` 扫描 `tla_dist.remote_copy` / `tla_dist.quiet`，为每个 `(pipe pair, event_id)` 插入一个未被引用的 `tla.flag` 声明；随后 `TlaLowerFlagBarrierToHivm` 把全部显式 id 登记为已占用，自动 flag 分配因此跳过这些 id，这些预留声明在降级后被直接删除，不产生 set/wait 指令。
-
-两个 pass 必须相邻且都在 `LowerComm` 之前（`LowerComm` 会消费 flag id）。同时 `PrepareCommFlags` 插入的 `tla.flag` 是"无结果使用"的死 op，而 `VectorRegionSimt` / `VectorRegionSimd` 等后续 pass 使用 `applyPatternsGreedily`，会折叠并删除这类死 op。因此 `PrepareCommFlags` 必须与 flag 降级一起前移到 vector/region 重写之前；若留在上游把 `FlagBarrierToHivm` 放在 `lower-block-idx` 之后的原位置，预留声明会在到达 flag pass 之前被中间的 greedy DCE 清掉，预留即失效。重排即为此，并在 `descriptor materialization` 之后、`vector lowering` 之前这一总约束内完成。
-
-### 2.7 Pass 动态库 ABI
-
-dist 在 C++ 层直接调用 provider 导出的上游符号，无 C ABI 编组：
-
-| 内容 | 机制 | 稳定性 |
-| --- | --- | --- |
-| `::tla::createTlaXxxPass()` 工厂、`TensorDescriptor` / `decodeTensorTypeInfo` / `getOrCreateRuntimeCall` / `castValueToI64` / `castMemrefToType` 等、`hivm*` / `hacc*` / `memref::*` | 单一 provider 镜像 + 安装内部头 + version script | 同镜像 + 同编译器 ABI |
-| `catlass_tla_compiler_abi_version()` | `extern "C"` 版本常量 | 版本不符即报错 |
-
-## 三、单入口打包（`catccos.tla_dist`）
-
-`ascend-catccos` wheel 只安装一个 import 根：
-
-| 安装路径 | 用途 |
-| --- | --- |
-| `catccos/tla_dist/…` | 唯一 import 入口 `catccos.tla_dist`，实现代码只存一份 |
-| `catlass/include/**`、`catlass/lib/<provider>.so` | 由上游 wheel 提供，dist 声明依赖 `ascend-catlass`，不重复打包 |
-
-单入口后无需命名空间合并，也无需改上游 `catlass/tla/__init__.py` 或 `sys.modules`。`pyproject.toml` 的 `packages = ["catccos"]`，force-include 保留编译产物与 `bc/` / `bin/`；依赖名统一为 `ascend-catlass`。安装后校验 `catlass_tla_compiler_abi_version()` 与 dist 编译期常量一致。
-
-## 四、JIT bitcode 迁移
-
-- **stub 进 wheel**：`shmem.cpp` 及依赖头随 wheel 安装到 `catccos/tla_dist/csrc/mlir/bc/`；删除 CMake 期 `llvm-link` 规则与 `build_base_bitcode.py` 调用。
-- **dist bc 模块**：新增 `catccos/tla_dist/bc_compile.py`，复用上游 `compile_stub` / `link_bc` / `_resolve_toolchain` / `_cache_lock`；定义 `ShmemBCProvider`，`link_into` 用 `llvm-link` 把 shmem 变体链入 base 模板。
-- import 时 `register_bc_provider(ShmemBCProvider())`，上游 `autobuild_on_import()` 即自动编译 dist stub，与上游共用同一把锁、同一缓存目录、同一缓存键算法。
-- **RDMA 使能下沉为运行时配置**：pass 侧现有的 `TLA_DIST_ENABLE_RDMA` 编译期宏改为 module attr / provider config，使 pass 与 bitcode 对 RDMA 的判定一致，避免两侧按不同开关生成不兼容产物。
-
-## 五、端到端用户体验
+## 端到端用户体验
 
 安装两个 wheel 后即可用：
 
@@ -349,17 +170,36 @@ if __name__ == "__main__":
 ASCEND_RT_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc-per-node=2 read_peer.py
 ```
 
-这里的 `catlass.tla` 是算子前端，`catccos.tla_dist` 提供 `shmem_ptr` / `remote_copy` / `quiet` / `barrier_all` 通信操作与 `compile`、SHMEM 主机侧运行时。`tla_dist.compile` 在进程内调用上游 `lower_to_mlir`，自动跑 dist 管线并选用含 shmem 的设备模板；执行用 `block_num` 指定 AIC 数量。
+这里的 `catlass.tla` 是算子前端，`catccos.tla_dist` 提供 `shmem_ptr` / `remote_copy` / `quiet` / `barrier_all` 通信操作与 `compile`、SHMEM 主机侧运行时。`tla_dist.compile` 在进程内调用上游 lowering，自动跑 dist 管线并选用含 shmem 的设备模板；执行用 `block_num` 指定 AIC 数量。
 
-## 分阶段实施与验证
+## 实施步骤
 
 | 阶段 | 内容 | 验证 |
 | --- | --- | --- |
-| **Phase 0** 上游最小放开（独立 PR） | 提升聚合 `.so` 为 provider；装内部头 + 生成头；命名 stage 扩展点 + ABI 版本符号；`register_bc_provider` + `plugins.py` | `check-tla-lit` + `pytest` 全绿；`/proc/self/maps` 只有一份 provider；`import catlass` 后 lowering 正常 |
-| **Phase 1** dist 构建切换 | 删 `add_subdirectory` 改 `find_package`；pass 库改 SHARED；pipeline 改命名 stage | `build.sh` 通过；dist lit 全绿，MLIR 文本与改造前逐字节比对 |
-| **Phase 2** Python 扩展点 + 进程内 lowering | dist 注册 plugin，删 monkey-patch；主路径进程内 | `pytest tests/`；dist kernel 端到端编译产物一致；无跨镜像崩溃 |
-| **Phase 3** 全 JIT bitcode | shmem stub 进 wheel，`ShmemBCProvider` 注册 | `bc_compile --clean` 后 `import catlass` 触发 JIT，产出含 shmem 符号的模板 |
-| **Phase 4** 单入口打包 + 清理 | wheel 单入口、删 `_PinnedCatlassFinder`、统一包名 | 干净 venv 安装后 `import catccos.tla_dist` 可用；第五节示例可运行 |
+| **Phase 0** 上游最小放开（独立 PR） | 提升聚合共享库为对外编译库；装内部头 + 生成头；命名 stage 扩展点 + ABI 版本符号；插件注册与 bitcode provider | 上游自测全绿；`/proc/self/maps` 只有一份 provider；`import catlass` 后 lowering 正常 |
+| **Phase 1** dist 构建切换 | 删 `add_subdirectory` 改 `find_package`；pass 库改共享库；pipeline 改命名 stage | 构建通过；dist lit 全绿，MLIR 文本与改造前逐字节比对 |
+| **Phase 2** Python 扩展点 + 进程内 lowering | dist 注册插件，删 monkey-patch；主路径进程内 | `pytest` 通过；dist kernel 端到端编译产物一致；无跨镜像崩溃 |
+| **Phase 3** 全 JIT bitcode | shmem stub 进 wheel，注册 bitcode provider | 清缓存后 import 触发 JIT，产出含 shmem 符号的模板 |
+| **Phase 4** 单入口打包 + 清理 | wheel 单入口、删模块解析劫持、统一包名 | 干净 venv 安装后 `import catccos.tla_dist` 可用；本文示例可运行 |
 | **Phase 5** 绿色协同守护（CI） | 自动 bump 上游 commit → 重跑 dist 构建/测试 | 捕获 ABI / stage 顺序漂移 |
 
-**落地节奏**：上游 PR 先行（Phase 0 可独立验证合并），dist 随后按 provider 契约切换。**交付物含上游接口契约文档**：导出符号面、命名 stage 集合与默认顺序、ABI 版本符号、插件/BC provider 注册接口，以及"stage 或 ABI 变更需同步 dist"的契约条款。
+**落地节奏**：上游 PR 先行（Phase 0 可独立验证合并），dist 随后按 provider 契约切换。**交付物含上游接口契约文档**：导出符号面、命名 stage 集合与默认顺序、ABI 版本符号、插件与 bitcode provider 注册接口，以及"stage 或 ABI 变更需同步 dist"的契约条款。
+
+## 上游改动面
+
+改动集中在扩展点与 install 规则，全部复用已有目标（provider 就是已有的聚合共享库，MLIR Python CAPI 生成逻辑与 AscendNPU-IR 均按原样使用）。
+
+新增文件：
+
+- 插件注册模块（Python 扩展点）。
+- 管线 stage 扩展头（命名 stage 列表与 dist 独有 stage 的实现钩子）。
+- ABI 版本符号头。
+- CMake config 与导出面限定文件。
+
+改动既有文件：
+
+- `include/Passes.h`：补齐原本只存在于私有头的 pass 工厂声明。
+- 管线构建主体：改为遍历命名 stage 列表，默认顺序与原硬编码一致。
+- CMake install 规则：新增内部头与共享库的安装。
+- `execution.py`：5 个调用点改为先问插件，未注册插件时走原有实现。
+- `bc_compile.py`：返回前过一遍 provider 链，无 provider 时返回原值。
