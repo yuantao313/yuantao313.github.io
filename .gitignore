@@ -21,3 +21,6 @@ yarn-error.log*
 
 # Local deploy scratch
 .deploy-pages/
+
+# Verification screenshots (not part of the site)
+shots_notion/
