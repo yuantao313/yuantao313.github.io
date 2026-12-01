@@ -3,18 +3,16 @@ sidebar_position: 1
 title: CATLASS Python 整合 catccos
 ---
 
-> 本文从 catccos 当前依赖 CATLASS Python 的哪些能力出发，说明要把两者解耦成"上游 + 插件"需要做什么。
+> 本文说明 catccos 当前依赖 CATLASS Python 的哪些能力，以及要把两者解耦成"上游 + 插件"需要做什么。
 
 ## 背景
 
-涉及两个仓库：
+- 上游 **catlass**（[gitcode.com/cann/catlass](https://gitcode.com/cann/catlass)），在 catccos 中以子模块 `3rdparty/catlass` 引入；Python 前端位于 `python/tla_dsl`，发布包名 `ascend-catlass`。它提供算子前端、MLIR 编译管线、运行时 JIT 与发布打包。
+- 下游 **catccos**（[atomgit.com/cann/catccos](https://atomgit.com/cann/catccos)），通信扩展位于 `python/tla_dist_dsl`，对外入口 `catccos.tla_dist`。它提供 `tla_dist` MLIR 方言、通信 lowering、SHMEM 设备代码与 SHMEM 主机运行时。
 
-- 上游 **catlass**（`gitcode.com/cann/catlass`），在 catccos 中以子模块 `3rdparty/catlass` 引入；Python 前端位于 `python/tla_dsl`，正式名称 **CATLASS Python**，发布包名 `ascend-catlass`。它提供算子前端、MLIR 编译管线、运行时 JIT 与发布打包。
-- 下游 **catccos**（`atomgit.com/cann/catccos`），通信扩展位于 `python/tla_dist_dsl`，对外入口 `catccos.tla_dist`。它提供 `tla_dist` MLIR 方言、通信 lowering、SHMEM 设备代码与 SHMEM 主机运行时。
+## 现状
 
-## 现状：为什么耦合
-
-catccos 以"fork 式融合"的方式复用上游 CATLASS Python：
+catccos 以"fork 式融合"的方式复用上游：
 
 - 构建期把上游整个 MLIR 工程编进 catccos 自己的 CMake 工程，等于重编了一份 MLIR/LLVM。
 - 运行期用 monkey-patch 替换上游编译器的私有函数。
@@ -24,17 +22,26 @@ catccos 以"fork 式融合"的方式复用上游 CATLASS Python：
 
 这些做法依赖上游私有实现细节或直接复制其代码，上游任何重构都会静默失效，产物也无法作为独立包分发。
 
+## 目标
+
+改进 CATLASS Python 与 catccos 两个项目，让 catccos 以插件的形式扩展 CATLASS Python：
+
+- 上游提供稳定的插件接口，catccos 以插件形态接入，获得与内置能力一致的开发体验。
+- 两个产品的边界清晰：CATLASS Python 负责算子前端、编译与启动、打包；catccos 负责通信算子、通信 lowering、SHMEM 设备代码与主机运行时。
+- 消除重复开发与 patch 打桩：不再复制上游代码、不再替换上游私有函数。
+- 两个项目独立演进：上游按自己的节奏重构，catccos 作为插件跟随。
+
 ## catccos 做了什么
 
 把 catccos 的能力逐项列出，每一项都对应一处与上游的耦合：
 
-- **通信算子前端**：`shmem_ptr` / `remote_copy` / `quiet` / `barrier_all`。建在上游 `core_api` / `runtime` 的私有 helper 上；`CopyParams` 继承上游 `CopyParams`；`catccos.tla_dist` 整体重导出 `catlass.tla` 的算子前端。
+- **通信算子前端**：`shmem_ptr` / `remote_copy` / `quiet` / `barrier_all`。建在上游 `core_api` / `runtime` 的私有 helper 上；`CopyParams` 继承上游 `CopyParams`；`catccos.tla_dist` 整体重导出上游的算子前端。
 - **通信 lowering**：4 个 dist pass，负责通信自动同步校验、SHMEM 指针转换、通信 flag 预留与通信操作降级。
 - **复用上游编译管线**：复制上游管线主体并在其中重排一个 pass，调用上游约 20 个 pass 工厂，include 上游内部头。
-- **设备 bitcode**：`shmem.cpp` 在 CMake 期用 ccec 编译，再 `llvm-link` 预链进上游模板。
-- **运行时 metadata**：自带一份 kernel ABI 与 runtime metadata 的生成实现。
+- **设备 bitcode**：`shmem.cpp` 在 CMake 期用 ccec 编译，再预链进上游模板。
+- **自带实现**：kernel ABI 与运行时 metadata 的生成各有一份副本。
 - **构建**：用 `add_subdirectory` 复用上游 MLIR 工程。
-- **打包与入口**：独立 wheel，import 期劫持 `catlass` 解析到源码树。
+- **打包与入口**：独立 wheel，自带编译入口，import 期劫持 `catlass` 解析到源码树。
 
 ## 解耦方案
 
@@ -48,64 +55,85 @@ catccos 以"fork 式融合"的方式复用上游 CATLASS Python：
 ### 2. 通信 lowering：动态链接上游编译库
 
 - **要解耦的**：dist 的 pass 直接编进上游工程、直接引用上游源码树。
-- **怎么做**：上游把已有的聚合共享库提升为对外编译库——安装内部头、用 version script 限定导出面、生成 CMake config。dist 的 pass 编译成独立共享库，通过 `find_package` 找到并动态链接上游编译库，不再 `add_subdirectory`。两者共享同一份 MLIR 镜像。
+- **怎么做**：上游把已有的聚合共享库提升为对外编译库——安装内部头、用 version script 限定导出面、生成 CMake config。dist 的 pass 编译成独立共享库，通过 `find_package(CatlassTlaDsl CONFIG)` 找到并动态链接上游编译库，不再 `add_subdirectory`。两者共享同一份 MLIR 镜像。
+- **CMake 找库**：按标准 `find_package(CONFIG)` 实践，上游 install 时导出 import 目标与头文件目录；`SOVERSION` 由上游版本派生；`RPATH` 用 `$ORIGIN`，保证两个 wheel 安装后共享同一份 provider 而不需要用户配置环境变量。
+- **Python 版本**：provider 是普通 C++ 共享库，不绑定 CPython ABI，因此跨 Python 版本可复用；与解释器版本绑定的是 Python 层（catlass 自身及其 bridge 扩展）。也就是构建 3.13 的 dist 需要 3.13 的 catlass 提供 Python 层，但 C++ provider 只有一份。该结论需在构建矩阵中验证。
 
-### 3. 复用上游管线：命名 stage 列表
+### 3. 复用上游管线：按 op 选择 stage 序列
 
 - **要解耦的**：dist 复制上游管线主体，且必须重排其中一个 pass——通信 flag 的预留声明是"无结果使用"的死 op，会被后续 pass 的死代码消除清掉，因此 flag 预留必须与 flag 降级一起前移。
 - **怎么做**：上游把管线拆成**命名 stage 列表**：上游拥有 stage 集合与默认顺序，dist 用同一批 stage 重新编排，并为 dist 独有的 stage 注册自己的实现。上游默认顺序逐字节不变。
+- **选择方式**：由 IR 派生。编译时检查 lowered module 中是否含某插件所声明方言的 op，含则用该插件的 stage 序列，否则用上游默认序列。插件在注册时声明自己拥有的方言。
+- **为什么不用全局开关**：全局 override 会让 `import catccos` 改变**所有** kernel 的编译路径，包括不含 dist op 的纯计算 kernel。按 op 选择保证这类 kernel 走的就是上游原管线，产物与不 import catccos 时一致，缓存键也天然正确。
+- **可选覆盖**：编译选项提供 `auto`（默认）/ `upstream` / 插件名三种取值，作为调试与 CI 的逃生口——例如二分定位问题、或在 CI 中取上游基线。日常使用不需要设置。
 
-### 4. 编译路径：子进程 → 进程内
+### 4. 编译入口：统一到 `tla.compile`
 
-- **要解耦的**：monkey-patch 替换上游 lowering 函数、靠子进程交换 MLIR 文本。
-- **怎么做**：单镜像后，上游的进程内 bridge 可直接跑 dist 注册的 stage。dist 不再替换 lowering 函数，子进程编译器降级为调试与回退路径。原先为子进程边界而存在的三个 patch（lowering 替换、bridge 路径重定向、HIVMC 输入 stamp）随之消失。
+- **要解耦的**：dist 自带 `tla_dist.compile`，与上游编译入口并存。
+- **怎么做**：编译与启动统一由上游 `tla.compile` 承担。`import catccos.tla_dist` 完成插件注册后，`tla.compile` 即可编译含通信算子的 kernel——管线选择、模板选择、缓存都走同一套逻辑。`tla_dist` 不再提供编译入口，只提供通信算子与 SHMEM 主机运行时。
+- **边界**：写 kernel 用 `catlass.tla` 的算子前端加上 `tla_dist` 的通信算子；编译与启动一律用 `tla.compile` / `compiled(*args, block_num=...)`。
 
-### 5. 设备 bitcode：贡献 stub，而非预链模板
+### 5. 设备 bitcode：扩展 bitcode 源码的机制
 
-- **要解耦的**：dist 在 CMake 期编译并预链模板，导致上游的缓存键认不出这批产物。
-- **怎么做**：上游已有"声明内联设备源码、把编译产物 append 进链接列表、并把源码身份纳入缓存键"的机制。把它从"用户声明"泛化到"插件贡献"：dist 按 core-type 贡献 shmem stub，由上游在 JIT 时编译并链接，缓存身份由源码内容决定。dist 不再自带模板解析与缓存逻辑，模板保持纯净。
+- **要解耦的**：dist 自带模板解析与缓存逻辑，并在 CMake 期预链模板，导致上游的缓存键认不出这批产物。
+- **怎么做**：上游已有"声明内联设备源码、把编译产物并入链接列表、并把源码身份纳入缓存键"的机制。把它从"用户声明"泛化到"插件贡献"：dist 按 core-type 贡献 shmem 源码，由上游在 JIT 时编译并链接，缓存身份由源码内容决定。dist 不再自带模板解析与缓存逻辑。
 
-### 6. 运行时 metadata：复用上游实现
-
-- **要解耦的**：dist 自带一份 kernel ABI / runtime metadata 生成实现。
-- **怎么做**：dist 删除副本，复用上游同镜像内的实现。Python 侧的数据模型保持不变。
-
-### 7. 打包与入口：独立可分发的包
+### 6. 打包与入口：独立可分发的包
 
 - **要解耦的**：import 期劫持 `catlass` 解析、依赖源码树布局。
 - **怎么做**：唯一 import 入口为 `catccos.tla_dist`；删除模块解析劫持；统一上游依赖包名；声明依赖上游 wheel，不重复打包上游产物。
 
 ## 目标架构
 
+构建阶段：
+
 ```mermaid
 flowchart TD
-  subgraph Upstream["ascend-catlass（上游）"]
-    AGG["聚合共享库<br/>TLA passes + MLIR（单镜像 provider）"]
-    HDR["catlass/include/**（内部头 + 生成头）"]
-    BRIDGE["Python bridge"]
-    TLC["TlaCompile"]
+  subgraph U["ascend-catlass 构建"]
+    U1["TLA passes + MLIR 静态库"]
+    U2["聚合共享库<br/>libCatlassAggregateCAPI.so"]
+    U3["安装内部头 + tblgen 生成头"]
+    U4["生成 CatlassTlaDslConfig.cmake"]
+    U1 --> U2
+    U2 --> U4
+    U3 --> U4
   end
-  subgraph Dist["ascend-catccos（插件）"]
-    PASSES["tla_dist_passes.so"]
-    PY["catccos.tla_dist"]
+  subgraph D["ascend-catccos 构建"]
+    D1["dist pass 源码"]
+    D2["find_package(CatlassTlaDsl)"]
+    D3["tla_dist_passes.so"]
+    D1 --> D3
+    D2 --> D3
   end
-  BRIDGE -->|DT_NEEDED| AGG
-  TLC -->|DT_NEEDED| AGG
-  PASSES -->|DT_NEEDED| AGG
-  PY --> PASSES
-  PY --> BRIDGE
-  HDR -.->|编译期 include| PASSES
+  U2 -->|"DT_NEEDED"| D3
+  U4 -.->|"TLA::Compiler"| D2
+```
+
+算子编译阶段（带 dist 插件）：
+
+```mermaid
+flowchart TD
+  A["import catccos.tla_dist"] --> B["注册插件：方言 / stage 序列 / bitcode 源码"]
+  C["tla.compile(kernel, *args)"] --> D["lowering：识别 IR 中的 op"]
+  B --> D
+  D -->|"含插件方言 op"| E["插件 stage 序列"]
+  D -->|"无插件方言 op"| F["上游默认序列"]
+  E --> G["生成 TLAIR"]
+  F --> G
+  G --> H["选择设备模板：上游模板 + 插件贡献的 bitcode 源码"]
+  H --> I["JIT 编译并缓存"]
+  I --> J["compiled(*args, block_num=N) 启动"]
 ```
 
 ## 端到端用户体验
 
-安装两个 wheel 后即可用：
+按可选依赖安装：
 
 ```bash
-pip install ascend-catlass ascend-catccos
+pip install "ascend-catlass[catccos]"
 ```
 
-写一个读对端对称内存的算子，编译并执行：
+`catccos` extra 会一并安装 `ascend-catccos`。写一个读对端对称内存的算子，编译并执行：
 
 ```python
 # read_peer.py
@@ -115,7 +143,7 @@ import torch_npu
 import torch.distributed as dist
 
 from catlass import tla
-from catccos import tla_dist
+import catccos.tla_dist as tla_dist
 
 
 @tla.kernel
@@ -151,13 +179,13 @@ def main():
         dst = torch.full_like(src, -1)
 
         args = (
-            tla_dist.from_dlpack(dst, layout_tag=tla.arch.RowMajor),
-            tla_dist.from_dlpack(src, layout_tag=tla.arch.RowMajor),
+            tla.from_dlpack(dst, layout_tag=tla.arch.RowMajor),
+            tla.from_dlpack(src, layout_tag=tla.arch.RowMajor),
             tla.Int32(1 - rank),
         )
-        artifact = tla_dist.compile(read_peer, *args, arch_scope="aiv.c310")
+        compiled = tla.compile(read_peer, *args)
         shmem.barrier_all()
-        artifact(*args, block_num=1)
+        compiled(*args, block_num=1)
         torch.npu.synchronize()
         print(f"rank {rank}: {dst[0, 0].item()}")   # rank 0 读到 101.0，rank 1 读到 1.0
 
@@ -170,20 +198,13 @@ if __name__ == "__main__":
 ASCEND_RT_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc-per-node=2 read_peer.py
 ```
 
-这里的 `catlass.tla` 是算子前端，`catccos.tla_dist` 提供 `shmem_ptr` / `remote_copy` / `quiet` / `barrier_all` 通信操作与 `compile`、SHMEM 主机侧运行时。`tla_dist.compile` 在进程内调用上游 lowering，自动跑 dist 管线并选用含 shmem 的设备模板；执行用 `block_num` 指定 AIC 数量。
+`catlass.tla` 提供算子前端与统一的编译、启动入口；`catccos.tla_dist` 提供 `shmem_ptr` / `remote_copy` / `quiet` / `barrier_all` 通信算子，以及 `distributed` 下的 SHMEM 主机运行时。`import catccos.tla_dist` 即完成插件注册，`tla.compile` 自动识别 kernel 中的通信算子并选用相应管线与设备模板。
 
-## 实施步骤
+## 落地方式
 
-| 阶段 | 内容 | 验证 |
-| --- | --- | --- |
-| **Phase 0** 上游最小放开（独立 PR） | 提升聚合共享库为对外编译库；装内部头 + 生成头；命名 stage 扩展点 + ABI 版本符号；插件注册与 bitcode provider | 上游自测全绿；`/proc/self/maps` 只有一份 provider；`import catlass` 后 lowering 正常 |
-| **Phase 1** dist 构建切换 | 删 `add_subdirectory` 改 `find_package`；pass 库改共享库；pipeline 改命名 stage | 构建通过；dist lit 全绿，MLIR 文本与改造前逐字节比对 |
-| **Phase 2** Python 扩展点 + 进程内 lowering | dist 注册插件，删 monkey-patch；主路径进程内 | `pytest` 通过；dist kernel 端到端编译产物一致；无跨镜像崩溃 |
-| **Phase 3** 全 JIT bitcode | shmem stub 进 wheel，注册 bitcode provider | 清缓存后 import 触发 JIT，产出含 shmem 符号的模板 |
-| **Phase 4** 单入口打包 + 清理 | wheel 单入口、删模块解析劫持、统一包名 | 干净 venv 安装后 `import catccos.tla_dist` 可用；本文示例可运行 |
-| **Phase 5** 绿色协同守护（CI） | 自动 bump 上游 commit → 重跑 dist 构建/测试 | 捕获 ABI / stage 顺序漂移 |
+上游先行：上游的插件接口改动可独立验证、独立合并。catccos 随后按接口契约切换构建、编译入口与打包。
 
-**落地节奏**：上游 PR 先行（Phase 0 可独立验证合并），dist 随后按 provider 契约切换。**交付物含上游接口契约文档**：导出符号面、命名 stage 集合与默认顺序、ABI 版本符号、插件与 bitcode provider 注册接口，以及"stage 或 ABI 变更需同步 dist"的契约条款。
+交付物含上游接口契约文档：导出符号面、命名 stage 集合与默认顺序、ABI 版本符号、插件与 bitcode provider 注册接口，以及"stage 或 ABI 变更需同步 catccos"的契约条款。
 
 ## 上游改动面
 
@@ -192,7 +213,7 @@ ASCEND_RT_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc-per-node=2 read_peer
 新增文件：
 
 - 插件注册模块（Python 扩展点）。
-- 管线 stage 扩展头（命名 stage 列表与 dist 独有 stage 的实现钩子）。
+- 管线 stage 扩展头（命名 stage 列表与插件独有 stage 的实现钩子）。
 - ABI 版本符号头。
 - CMake config 与导出面限定文件。
 
