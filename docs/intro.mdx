@@ -1,0 +1,37 @@
+---
+sidebar_position: 1
+slug: /intro
+title: 欢迎：Docusaurus 能力演示
+---
+
+# 欢迎：Docusaurus 能力演示
+
+这个站点是一个 **Docusaurus 3** 静态文档站，专门用来演示“用各种语法做出不同展示效果”的能力。
+它同时支持 **Markdown 扩展语法**、**MDX（在文档里嵌 React 组件）**、**Mermaid 图表**、**KaTeX 数学公式**、**代码块增强**、**标签页**、**提示框**等。
+
+:::tip[你可以从左侧菜单逐页查看]
+每一页演示一种（或一组）语法，并给出可直接复制的源码。
+:::
+
+## 这个框架为什么“表达能力强”
+
+| 能力 | 说明 | 演示页面 |
+| --- | --- | --- |
+| Markdown 基础与扩展 | 标题、列表、表格、任务列表、脚注、引用 | [Markdown 语法](./showcase/markdown-basics) |
+| 提示框 Admonitions | note / tip / info / warning / danger | [提示框](./showcase/admonitions) |
+| 代码块增强 | 行高亮、标题、行号、多语言 | [代码块](./showcase/code-blocks) |
+| 标签页 Tabs | 多方案/多语言切换 | [标签页](./showcase/tabs) |
+| 图表 Mermaid | 流程图、时序图、甘特图、类图 | [Mermaid 图表](./showcase/mermaid) |
+| 数学公式 KaTeX | 行内与块级公式 | [数学公式](./showcase/math) |
+| 折叠 Details | 可展开/收起的区块 | [折叠区块](./showcase/details) |
+| MDX 组件 | 在文档里嵌入交互式 React 组件 | [MDX 与组件](./showcase/mdx-components) |
+| 媒体资源 | 图片、视频、iframe 嵌入 | [媒体资源](./showcase/assets) |
+
+## 静态生成
+
+本页与所有文档都由 Docusaurus 在 **构建时预渲染为纯静态 HTML**，可直接托管到 GitHub Pages、Nginx、对象存储或任意 CDN，无需后端服务。
+
+```bash
+npm run build      # 产出静态文件到 build/
+npm run serve      # 本地预览构建结果
+```

@@ -1,0 +1,45 @@
+---
+sidebar_position: 9
+title: 媒体资源
+---
+
+# 图片、视频与嵌入
+
+静态资源放在 `static/` 目录，引用时以 `/` 为根路径。
+
+## 图片
+
+<img src="/img/logo.svg" alt="Logo" style={{height: 80}} />
+
+带说明的图片（figure）：
+
+<figure>
+  <img src="/img/docusaurus-social-card.jpg" alt="社交卡片" style={{maxWidth: '100%', borderRadius: 12}} />
+  <figcaption>图 1：构建时静态资源，随站点一起部署。</figcaption>
+</figure>
+
+## 视频
+
+HTML5 `<video>` 直接嵌入：
+
+<video controls width="480" style={{maxWidth: '100%', borderRadius: 12}}>
+  <source src="https://interactive-examples.mdn.mozilla.net/media/cc0-videos/flower.mp4" type="video/mp4" />
+  你的浏览器不支持 video 标签。
+</video>
+
+## 外链嵌入（iframe）
+
+以 YouTube 等平台的嵌入为例：
+
+<iframe
+  width="560"
+  height="315"
+  src="https://www.youtube.com/embed/dQw4w9WgXcQ"
+  title="YouTube video"
+  style={{maxWidth: '100%', border: 0, borderRadius: 12}}
+  allowFullScreen
+/>
+
+:::tip[提示]
+图片、视频、iframe 都不参与构建时的内容抓取，因此构建不依赖它们可访问；但读者浏览时需要能访问对应资源。
+:::

@@ -1,0 +1,77 @@
+---
+sidebar_position: 4
+title: 标签页 Tabs
+---
+
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# 标签页（Tabs）
+
+标签页适合展示**同一主题的多种方案**（多语言、多包管理器、多平台等），读者可切换查看。
+
+## 多包管理器
+
+<Tabs>
+  <TabItem value="npm" label="npm" default>
+
+```bash
+npm install @docusaurus/core
+```
+
+  </TabItem>
+  <TabItem value="yarn" label="Yarn">
+
+```bash
+yarn add @docusaurus/core
+```
+
+  </TabItem>
+  <TabItem value="pnpm" label="pnpm">
+
+```bash
+pnpm add @docusaurus/core
+```
+
+  </TabItem>
+</Tabs>
+
+## 多语言代码
+
+<Tabs groupId="lang">
+  <TabItem value="js" label="JavaScript" default>
+
+```js
+const sum = (a, b) => a + b;
+console.log(sum(1, 2));
+```
+
+  </TabItem>
+  <TabItem value="py" label="Python">
+
+```python
+def sum(a, b):
+    return a + b
+
+print(sum(1, 2))
+```
+
+  </TabItem>
+  <TabItem value="go" label="Go">
+
+```go
+package main
+
+import "fmt"
+
+func main() {
+    fmt.Println(1 + 2)
+}
+```
+
+  </TabItem>
+</Tabs>
+
+:::tip[同一 groupId 联动]
+给多个 `<Tabs>` 设置相同的 `groupId`，切换一个标签时，页面上同组的其他标签会一起切换。
+:::

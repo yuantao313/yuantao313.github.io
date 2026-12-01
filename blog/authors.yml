@@ -1,0 +1,8 @@
+docusaurus:
+  name: Docusaurus 演示
+  title: 技术文档能力演示
+  url: https://docusaurus.io
+  image_url: https://docusaurus.io/img/docusaurus_keytar.svg
+  page: true
+  socials:
+    github: https://github.com/facebook/docusaurus

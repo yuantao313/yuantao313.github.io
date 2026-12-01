@@ -1,0 +1,39 @@
+---
+sidebar_position: 7
+title: 折叠区块 Details
+---
+
+import Details from '@theme/Details';
+
+# 折叠区块（Details）
+
+折叠块适合收纳**可选阅读**的深入内容，默认收起，点击展开。
+
+## 原生写法
+
+<details>
+  <summary>点我展开：实现原理</summary>
+
+这里是折叠起来的内容。里面可以放 **Markdown**、列表、代码等。
+
+- 要点一
+- 要点二
+
+```js
+console.log('even code can be here');
+```
+
+</details>
+
+## 主题组件写法
+
+<Details summary="点我展开：更多参数说明" open={false}>
+
+使用 `@theme/Details` 组件，支持 `summary`、`open` 等属性，样式与站点统一。
+
+| 参数 | 含义 | 默认值 |
+| --- | --- | --- |
+| summary | 折叠标题 | - |
+| open | 默认是否展开 | false |
+
+</Details>

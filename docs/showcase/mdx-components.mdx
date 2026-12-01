@@ -1,0 +1,56 @@
+---
+sidebar_position: 8
+title: MDX 与组件
+---
+
+import DemoWidget from '@site/src/components/DemoWidget';
+import Tabs from '@theme/Tabs';
+import TabItem from '@theme/TabItem';
+
+# MDX 与 React 组件
+
+`.mdx` 文件本质是 **Markdown + JSX**，你可以在文档中导入并渲染任意 React 组件，实现表格、图表库、播放器、交互控件等各种效果。
+
+## 嵌入交互式组件
+
+下面这个计数器与取色器是完全的 React 组件，在文档里直接可用：
+
+<DemoWidget />
+
+## 在组件里混排 Markdown
+
+组件与 Markdown 可以自由混排，甚至可以放在标签页里：
+
+<Tabs>
+  <TabItem value="preview" label="预览" default>
+
+<DemoWidget />
+
+  </TabItem>
+  <TabItem value="code" label="源码">
+
+```jsx title="src/components/DemoWidget/index.js"
+import React, {useState} from 'react';
+
+export default function DemoWidget() {
+  const [count, setCount] = useState(0);
+  return (
+    <div>
+      <button onClick={() => setCount((c) => c - 1)}>−</button>
+      <span>{count}</span>
+      <button onClick={() => setCount((c) => c + 1)}>+</button>
+    </div>
+  );
+}
+```
+
+  </TabItem>
+</Tabs>
+
+:::note[这意味着什么]
+任意 React 生态的能力——图表库（ECharts/Recharts）、地图、富文本、表单、代码 playground——都能搬进文档。
+:::
+
+## 内联 JSX
+
+也可以用 JSX 做简单计算：1 + 2 = <strong>{1 + 2}</strong>，当前年份 2026。
