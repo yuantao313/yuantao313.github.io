@@ -8,8 +8,8 @@ import rehypeKatex from 'rehype-katex';
 
 /** @type {import('@docusaurus/types').Config} */
 const config = {
-  title: 'Docusaurus 能力演示',
-  tagline: '一个站点，玩转 Markdown 各种语法与 MDX 组件',
+  title: '工作文档',
+  tagline: '我的技术工作文档',
   favicon: 'img/favicon.ico',
 
   future: {
@@ -53,18 +53,7 @@ const config = {
           remarkPlugins: [remarkMath],
           rehypePlugins: [rehypeKatex],
         },
-        blog: {
-          showReadingTime: true,
-          remarkPlugins: [remarkMath],
-          rehypePlugins: [rehypeKatex],
-          feedOptions: {
-            type: ['rss', 'atom'],
-            xslt: true,
-          },
-          onInlineTags: 'warn',
-          onInlineAuthors: 'warn',
-          onUntruncatedBlogPosts: 'warn',
-        },
+        blog: false,
         theme: {
           customCss: './src/css/custom.css',
         },
@@ -88,7 +77,7 @@ const config = {
         respectPrefersColorScheme: true,
       },
       navbar: {
-        title: 'Docusaurus 演示',
+        title: '工作文档',
         logo: {
           alt: 'Logo',
           src: 'img/logo.svg',
@@ -96,18 +85,13 @@ const config = {
         items: [
           {
             type: 'docSidebar',
-            sidebarId: 'showcaseSidebar',
+            sidebarId: 'workSidebar',
             position: 'left',
-            label: '能力演示',
-          },
-          {to: '/blog', label: '博客', position: 'left'},
-          {
-            type: 'docsVersionDropdown',
-            position: 'right',
+            label: '文档',
           },
           {
-            href: 'https://docusaurus.io/docs',
-            label: '官方文档',
+            href: 'https://github.com/yuantao313/yuantao313.github.io',
+            label: 'GitHub',
             position: 'right',
           },
         ],
@@ -118,25 +102,17 @@ const config = {
           {
             title: '文档',
             items: [
-              {label: '能力演示', to: '/docs/intro'},
-            ],
-          },
-          {
-            title: '学习',
-            items: [
-              {label: 'Markdown 语法', to: '/docs/showcase/markdown-basics'},
-              {label: 'MDX 与组件', to: '/docs/showcase/mdx-components'},
+              {label: '工作文档', to: '/docs/'},
             ],
           },
           {
             title: '更多',
             items: [
-              {label: '博客', to: '/blog'},
-              {label: 'Docusaurus 官网', href: 'https://docusaurus.io'},
+              {label: 'GitHub', href: 'https://github.com/yuantao313/yuantao313.github.io'},
             ],
           },
         ],
-        copyright: `Copyright © ${new Date().getFullYear()} Docusaurus 能力演示. Built with Docusaurus.`,
+        copyright: `Copyright © ${new Date().getFullYear()} 工作文档. Built with Docusaurus.`,
       },
       prism: {
         theme: prismThemes.github,
