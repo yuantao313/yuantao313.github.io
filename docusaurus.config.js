@@ -16,13 +16,13 @@ const config = {
     v4: true,
   },
 
-  // 生产站点 URL（Vercel 部署后请改成你的实际域名，影响 sitemap/canonical）
-  url: 'https://working-record.vercel.app',
-  // Vercel 部署在根路径
+  // 生产站点 URL（GitHub 用户主页 https://yuantao313.github.io）
+  url: 'https://yuantao313.github.io',
+  // 用户主页部署在根路径
   baseUrl: '/',
 
-  organizationName: 'your-org',
-  projectName: 'docusaurus-docs',
+  organizationName: 'yuantao313',
+  projectName: 'yuantao313.github.io',
 
   onBrokenLinks: 'warn',
 
