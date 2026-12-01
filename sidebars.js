@@ -7,6 +7,7 @@
 const sidebars = {
   workSidebar: [
     'index',
+    'tla-dist-plugin',
     'work/catlass-hivmc',
     'work/hackergame2022',
     'work/npu-stress',
