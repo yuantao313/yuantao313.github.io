@@ -10,6 +10,26 @@ title: CATLASS Python 整合 catccos
 - 上游 **catlass**（[gitcode.com/cann/catlass](https://gitcode.com/cann/catlass)），在 catccos 中以子模块 `3rdparty/catlass` 引入；Python 前端位于 `python/tla_dsl`，发布包名 `ascend-catlass`。它提供算子前端、MLIR 编译管线、运行时 JIT 与发布打包。
 - 下游 **catccos**（[atomgit.com/cann/catccos](https://atomgit.com/cann/catccos)），通信扩展位于 `python/tla_dist_dsl`，对外入口 `catccos.tla_dist`。它提供 `tla_dist` MLIR 方言、通信 lowering、SHMEM 设备代码与 SHMEM 主机运行时。
 
+## 用户痛点
+
+当前这种融合方式，使用与维护两侧都有明显代价：
+
+- **装不上**。catccos 依赖源码树布局且必须与 catlass 版本严格配对，用户无法只装发布包就用上通信算子。
+- **报错看不懂**。上游任何内部重构都会让 catccos 静默失效，表现是 lowering 崩溃或产物错误，而不是一句清晰的版本不匹配。
+- **构建慢、占地大**。构建 catccos 会连带重编一份 MLIR/LLVM，首次构建时间与磁盘占用显著增加。
+- **调试割裂**。编译跨进程交换 MLIR 文本，用户看到的 IR 与编译器实际处理的不是同一份。
+- **体验不一致**。通信算子的前端建在上游私有 helper 上，与内置算子的开发体验有差距。
+- **发布不独立**。catccos 无法作为独立 wheel 分发，上游每变一次就要跟着改一次。
+
+## 维持现状的后果
+
+如果继续这样混下去：
+
+- **耦合只增不减**。每加一项通信能力，就多复制一段上游代码或多打一个 patch，回归面随之扩大。
+- **上游失去重构自由**。上游的内部调整会波及 catccos，被迫为下游的隐性依赖让路。
+- **用户被锁死**。只能按"源码树 + 固定版本"的方式使用，无法通过包管理器获得通信能力。
+- **重复开发持续累积**。同类逻辑两边各维护一份，缺陷要在两处修，且两边行为会逐渐漂移。
+
 ## 现状
 
 catccos 以"fork 式融合"的方式复用上游：
