@@ -143,7 +143,7 @@ import torch_npu
 import torch.distributed as dist
 
 from catlass import tla
-import catccos.tla_dist as tla_dist
+from catccos import tla_dist
 
 
 @tla.kernel
@@ -208,9 +208,51 @@ ASCEND_RT_VISIBLE_DEVICES=0,1 torchrun --standalone --nproc-per-node=2 read_peer
 
 ## 上游改动面
 
-改动集中在扩展点与 install 规则，全部复用已有目标（provider 就是已有的聚合共享库，MLIR Python CAPI 生成逻辑与 AscendNPU-IR 均按原样使用）。
+上游改动遵循一条原则：**不注册任何插件时，上游的行为与今天逐字节一致**。改动集中在扩展点与 install 规则，且复用已有构建目标——provider 就是上游已有的聚合共享库，不新建编译目标，MLIR Python CAPI 生成逻辑与 AscendNPU-IR 均按原样使用。
 
-新增文件：
+### 1. 编译库：把已有聚合共享库提升为对外 provider
+
+- **现状**：聚合共享库 `libCatlassAggregateCAPI.so` 已 whole-archive 了 TLA 的 pass 与 MLIR，且已在 wheel 内（Python bridge 通过 `DT_NEEDED` 加载它）。
+- **改动**：确认导出符号可见（Release 的 strip 不得剥掉）；用 version script 限定导出面；`SOVERSION` 由上游版本派生；install 到 `catlass/lib/` 并生成 CMake config；让上游工具也改为动态链接它。
+- **破坏性**：无。该共享库本就存在，只是从"内部使用"变为"对外导出"。
+
+### 2. 头文件：安装内部头与生成头
+
+- **现状**：上游只安装 bc stub、catlass 头与 Python bridge，不安装 MLIR C++ 内部头与 tblgen 生成头。
+- **改动**：install `include/**`、私有头 `lib/Passes/PassesInternal.h`、tblgen 生成头；把原本只存在于私有头的 5 个 pass 工厂正式并入 `include/Passes.h`。
+- **破坏性**：无。纯新增 install 规则，用独立 install component 承载，不污染运行期 wheel。
+
+### 3. 管线：命名 stage 列表
+
+- **现状**：管线顺序硬编码在 `buildTlaPipeline` 中。
+- **改动**：抽出命名 stage 集合与默认顺序，提供"按 stage 序列编排"与"注册插件独有 stage 实现"的接口；`buildTlaPipeline` 改为遍历默认 stage 列表。
+- **破坏性**：无。默认 stage 列表与原硬编码顺序逐条一致。
+
+### 4. 管线选择：按 op 派生 + 可选覆盖
+
+- **改动**：编译时检查 lowered module 是否含某插件声明方言的 op，决定用插件序列还是默认序列；编译选项提供 `auto` / `upstream` / 插件名三种取值。
+- **破坏性**：无。未注册插件时恒为默认序列；该选择进入缓存键，避免同一份 IR 对应不同管线而撞键。
+
+### 5. ABI 版本符号
+
+- **改动**：新增一个 `extern "C"` 版本函数；上游变更导出面或内部头时递增。
+- **破坏性**：无。纯新增符号。
+
+### 6. Python 扩展点
+
+- **现状**：`execution.py` 中 5 处直接调用内部实现（lowering、bridge 路径、模板 bitcode、HIVMC 输入 stamp、缓存键）。
+- **改动**：改为"先问已注册插件、无插件走默认"；`catlass.tla.PASSES` 返回插件注册的 pass 名。
+- **破坏性**：无。未注册插件时走原有实现，调用点语义不变。
+
+### 7. bitcode 源码扩展
+
+- **现状**：上游已有"声明内联设备源码 → 编译产物并入链接列表 → 源码身份纳入缓存键"的机制，但只服务于用户显式声明。
+- **改动**：把该机制泛化到插件贡献——插件按 core-type 贡献设备源码，上游在 JIT 时编译链接，缓存身份由源码内容决定。
+- **破坏性**：无。无插件贡献时返回原值。
+
+### 改动清单
+
+新增：
 
 - 插件注册模块（Python 扩展点）。
 - 管线 stage 扩展头（命名 stage 列表与插件独有 stage 的实现钩子）。
