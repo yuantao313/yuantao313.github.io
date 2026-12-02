@@ -52,6 +52,9 @@ const config = {
           // 数学公式：remark-math + rehype-katex
           remarkPlugins: [remarkMath],
           rehypePlugins: [rehypeKatex],
+          // 文档标签：生成 /docs/tags 及 /docs/tags/<标签> 分类页
+          tagsBasePath: 'tags',
+          onInlineTags: 'warn',
         },
         blog: false,
         theme: {

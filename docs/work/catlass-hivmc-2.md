@@ -1,15 +1,9 @@
 ---
 title: "CATLASS Python集成hivmc编译器"
 sidebar_position: 7
-类型: "技术方案"
-状态: "已完成"
-项目: "CATLASS"
-日期: "2026-11-10"
+date: "2026-11-10"
+tags: [技术方案, CATLASS]
 ---
-
-| 类型 | 状态 | 项目 | 日期 |
-| --- | --- | --- | --- |
-| 技术方案 | 已完成 | CATLASS | 2026-11-10 |
 
 ## 背景
 
